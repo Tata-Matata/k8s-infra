@@ -1,3 +1,5 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/ansible.json#/$defs/playbook
+
 # Run the full cluster workflow in the intended order, from host preparation
 # through Kubernetes bootstrap and Cilium validation.
 - import_playbook: 00-verify-network-config.yaml
@@ -24,3 +26,9 @@
 - import_playbook: 73-install-cilium-cli-local.yaml
 - import_playbook: 74-cilium-status.yaml
 - import_playbook: 75-cilium-connectivity-test.yaml
+- import_playbook: 80-install-hcloud-csi-with-helm.yaml
+- import_playbook: 81-install-cnpg-operator-with-helm.yaml
+- import_playbook: 82-install-traefik-with-helm.yaml
+- import_playbook: 83-install-cert-manager-with-helm.yaml
+- import_playbook: 84-install-hetzner-dns-webhook-with-helm.yaml
+- import_playbook: 90-install-argocd-with-helm.yaml

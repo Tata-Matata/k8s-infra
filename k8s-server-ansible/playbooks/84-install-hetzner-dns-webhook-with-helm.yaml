@@ -1,0 +1,133 @@
+# Install the Hetzner DNS solver, its API Secret, and the shared ClusterIssuer.
+- name: Install Hetzner DNS webhook from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    hetzner_dns_webhook_values_file: /tmp/k8s-infra-hetzner-dns-webhook-values.yaml
+    hetzner_dns_webhook_chart_version: "{{ hostvars[groups['controlplanes'][0]]['hetzner_dns_webhook_chart_version'] }}"
+    hetzner_dns_webhook_environment: "{{ hostvars[groups['controlplanes'][0]]['hetzner_dns_webhook_environment'] }}"
+    letsencrypt_email: "{{ hostvars[groups['controlplanes'][0]]['letsencrypt_email'] }}"
+  tasks:
+    - name: Require local Helm, kubectl, and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local Hetzner DNS webhook prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+
+    - name: Require the Hetzner DNS webhook API token
+      ansible.builtin.assert:
+        that:
+          - hetzner_dns_webhook_api_token is defined
+          - hetzner_dns_webhook_api_token | length > 0
+        fail_msg: >-
+          Provide hetzner_dns_webhook_api_token through an Ansible Vault file.
+          See the k8s-infra README.
+
+    - name: Add the Hetzner Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - hcloud
+          - https://charts.hetzner.cloud
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the Hetzner Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - hcloud
+      changed_when: false
+
+    - name: Install Hetzner DNS webhook
+      block:
+        - name: Render Hetzner DNS webhook Helm values
+          ansible.builtin.template:
+            src: templates/hetzner-dns-webhook-values.yaml.j2
+            dest: "{{ hetzner_dns_webhook_values_file }}"
+            mode: "0600"
+
+        - name: Install Hetzner DNS webhook
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - cert-manager-webhook-hetzner
+              - hcloud/cert-manager-webhook-hetzner
+              - --version
+              - "{{ hetzner_dns_webhook_chart_version }}"
+              - --namespace
+              - cert-manager
+              - --create-namespace
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ hetzner_dns_webhook_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: hetzner_webhook_install
+          changed_when: true
+      always:
+        - name: Remove rendered Hetzner DNS webhook values file
+          ansible.builtin.file:
+            path: "{{ hetzner_dns_webhook_values_file }}"
+            state: absent
+
+    - name: Create the Hetzner DNS webhook token Secret
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - apply
+          - -f
+          - "-"
+        stdin: >-
+          {{
+            {
+              'apiVersion': 'v1',
+              'kind': 'Secret',
+              'metadata': {'name': 'hetzner', 'namespace': 'cert-manager'},
+              'type': 'Opaque',
+              'stringData': {'token': hetzner_dns_webhook_api_token}
+            } | to_nice_yaml
+          }}
+      register: hetzner_secret_apply
+      changed_when: >-
+        'created' in hetzner_secret_apply.stdout or
+        'configured' in hetzner_secret_apply.stdout
+      no_log: true
+
+    - name: Apply the shared Let's Encrypt production ClusterIssuer
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - apply
+          - -f
+          - "-"
+        stdin: "{{ lookup('template', 'templates/letsencrypt-prod-clusterissuer.yaml.j2') }}"
+      register: cluster_issuer_apply
+      changed_when: >-
+        'created' in cluster_issuer_apply.stdout or
+        'configured' in cluster_issuer_apply.stdout

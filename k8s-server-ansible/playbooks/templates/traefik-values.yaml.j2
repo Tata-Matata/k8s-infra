@@ -1,0 +1,38 @@
+deployment:
+  replicas: 2
+
+# Keep shared ingress on production workers; app pod placement is configured separately.
+nodeSelector:
+  environment: "{{ traefik_environment }}"
+
+tolerations:
+  - key: environment
+    operator: Equal
+    value: "{{ traefik_environment }}"
+    effect: NoSchedule
+
+service:
+  enabled: true
+  spec:
+    type: NodePort
+
+ingressClass:
+  enabled: true
+  isDefaultClass: false
+  name: traefik
+
+providers:
+  kubernetesIngress:
+    enabled: true
+
+ports:
+  web:
+    expose:
+      default: false
+
+  websecure:
+    port: 8443
+    exposedPort: 443
+    nodePort: {{ traefik_node_port }}
+    expose:
+      default: true

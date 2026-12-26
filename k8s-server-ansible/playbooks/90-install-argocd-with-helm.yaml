@@ -1,0 +1,100 @@
+# Argo CD is installed after the cluster is up and running
+# But before any application is deployed
+- name: Install Argo CD from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    argocd_values_file: /tmp/k8s-infra-argocd-values.yaml
+    argocd_chart_version: "{{ hostvars[groups['controlplanes'][0]]['argocd_chart_version'] }}"
+    argocd_namespace: "{{ hostvars[groups['controlplanes'][0]]['argocd_namespace'] }}"
+    argocd_environment: "{{ hostvars[groups['controlplanes'][0]]['argocd_environment'] }}"
+  tasks:
+    - name: Require local Helm, kubectl, and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local Argo CD prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+
+    - name: Add the Argo Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - argo
+          - https://argoproj.github.io/argo-helm
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the Argo Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - argo
+      changed_when: false
+
+    - name: Install Argo CD
+      block:
+        - name: Render Argo CD Helm values
+          ansible.builtin.template:
+            src: templates/argocd-values.yaml.j2
+            dest: "{{ argocd_values_file }}"
+            mode: "0600"
+
+        - name: Install Argo CD
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - argocd
+              - argo/argo-cd
+              - --version
+              - "{{ argocd_chart_version }}"
+              - --namespace
+              - "{{ argocd_namespace }}"
+              - --create-namespace
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ argocd_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: argocd_install
+          changed_when: true
+      always:
+        - name: Remove rendered Argo CD values file
+          ansible.builtin.file:
+            path: "{{ argocd_values_file }}"
+            state: absent
+
+    - name: Wait for Argo CD deployments
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - wait
+          - --for=condition=Available
+          - deployments
+          - --all
+          - --namespace
+          - "{{ argocd_namespace }}"
+          - --timeout=5m
+      changed_when: false

@@ -1,5 +1,5 @@
-# Generate a fresh worker join command on the first control plane and join any
-# worker nodes that are not already part of the cluster.
+# Generate a worker join command, join missing nodes, and reconcile each
+# worker's inventory-defined environment label and taint.
 - name: Prepare worker join command
   hosts: controlplanes[0]
   gather_facts: false
@@ -20,6 +20,17 @@
       fail_msg: >-
         {{ kubeconfig_path }} is missing on the first control plane.
         Run 40-kubeadm-init.yaml before joining workers.
+
+  - name: Require a supported environment for every worker
+    ansible.builtin.assert:
+      that:
+        - hostvars[item].node_environment is defined
+        - (hostvars[item].node_environment | default('')) in ['production', 'staging', 'feature']
+      fail_msg: >-
+        Set node_environment to production, staging, or feature for worker {{ item }}.
+    loop: "{{ groups['workers'] | default([]) }}"
+    loop_control:
+      label: "{{ item }}"
 
   - name: Create worker join command
     ansible.builtin.command: kubeadm token create --print-join-command --kubeconfig {{ kubeconfig_path }}
@@ -53,3 +64,103 @@
     args:
       creates: /etc/kubernetes/kubelet.conf
     when: not worker_kubelet_conf.stat.exists
+
+- name: Reconcile worker environment labels and taints
+  hosts: controlplanes[0]
+  gather_facts: false
+  tasks:
+  - name: Read worker node metadata
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - get
+        - node
+        - "{{ item }}"
+        - -o
+        - json
+    loop: "{{ groups['workers'] | default([]) }}"
+    loop_control:
+      label: "{{ item }}"
+    register: worker_node_metadata
+    changed_when: false
+
+  - name: Apply each worker's environment label
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - label
+        - node
+        - "{{ item.item }}"
+        - "environment={{ hostvars[item.item].node_environment }}"
+        - --overwrite
+    loop: "{{ worker_node_metadata.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+    when: >-
+      (item.stdout | from_json).metadata.labels.environment | default('') !=
+      hostvars[item.item].node_environment
+    changed_when: true
+
+  - name: Apply each worker's environment taint
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - taint
+        - nodes
+        - "{{ item.item }}"
+        - "environment={{ hostvars[item.item].node_environment }}:NoSchedule"
+        - --overwrite
+    loop: "{{ worker_node_metadata.results }}"
+    loop_control:
+      label: "{{ item.item }}"
+    when: >-
+      (
+        (item.stdout | from_json).spec.taints | default([])
+        | selectattr('key', 'equalto', 'environment')
+        | selectattr('value', 'equalto', hostvars[item.item].node_environment)
+        | selectattr('effect', 'equalto', 'NoSchedule')
+        | list
+        | length
+      ) == 0
+    changed_when: true
+
+  - name: Verify worker environment labels and taints
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - get
+        - node
+        - "{{ item }}"
+        - -o
+        - json
+    loop: "{{ groups['workers'] | default([]) }}"
+    loop_control:
+      label: "{{ item }}"
+    register: verified_worker_node_metadata
+    changed_when: false
+
+  - name: Assert worker environment labels and taints are configured
+    ansible.builtin.assert:
+      that:
+        - (item.stdout | from_json).metadata.labels.environment == hostvars[item.item].node_environment
+        - >-
+          (
+            (item.stdout | from_json).spec.taints | default([])
+            | selectattr('key', 'equalto', 'environment')
+            | selectattr('value', 'equalto', hostvars[item.item].node_environment)
+            | selectattr('effect', 'equalto', 'NoSchedule')
+            | list
+            | length
+          ) > 0
+      fail_msg: "Worker {{ item.item }} is missing its expected environment label or taint."
+    loop: "{{ verified_worker_node_metadata.results }}"
+    loop_control:
+      label: "{{ item.item }}"

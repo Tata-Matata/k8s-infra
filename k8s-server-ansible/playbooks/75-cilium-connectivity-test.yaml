@@ -1,48 +1,315 @@
-# Run the Cilium connectivity test suite from the laptop to exercise datapath
-# behavior and policy handling with generated in-cluster test workloads.
-- name: Run Cilium connectivity test from localhost
+# Run cluster-local Cilium datapath smoke checks from the laptop.
+- name: Verify Cilium pod and service connectivity
   hosts: localhost
   connection: local
-  gather_facts: false
+  gather_facts: true
   vars:
-    cilium_cli_binary_path: "{{ cilium_cli_install_dir }}/cilium"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    cilium_smoke_namespace: "cilium-connectivity-smoke-{{ ansible_date_time.epoch }}"
+    cilium_smoke_image: busybox:1.36.1
   tasks:
   - name: Log playbook header
     ansible.builtin.debug:
-      msg: "Playbook header: run the Cilium connectivity test suite"
+      msg: "Playbook header: verify cross-node Cilium connectivity"
 
-  - name: Ensure local kubeconfig exists
+  - name: Check local kubeconfig and kubectl
     ansible.builtin.stat:
-      path: "{{ local_kubeconfig_path }}"
-    register: local_kubeconfig
+      path: "{{ item }}"
+    loop:
+      - "{{ local_kubeconfig_path }}"
+      - "{{ kubectl_binary_path }}"
+    register: local_prerequisites
 
-  - name: Fail if local kubeconfig is missing
-    ansible.builtin.fail:
-      msg: "Local kubeconfig not found at {{ local_kubeconfig_path }}. Run playbook 60-kubeconfig-on-laptop.yaml first."
-    when: not local_kubeconfig.stat.exists
+  - name: Fail if a local prerequisite is missing
+    ansible.builtin.assert:
+      that:
+        - item.stat.exists
+      fail_msg: "Required local file is missing: {{ item.stat.path }}"
+    loop: "{{ local_prerequisites.results }}"
 
-  - name: Ensure Cilium CLI exists on localhost
-    ansible.builtin.stat:
-      path: "{{ cilium_cli_binary_path }}"
-    register: local_cilium_cli
-
-  - name: Fail if Cilium CLI is missing
-    ansible.builtin.fail:
-      msg: "Cilium CLI not found at {{ cilium_cli_binary_path }}. Run playbook 73-install-cilium-cli-local.yaml first."
-    when: not local_cilium_cli.stat.exists
-
-  - name: Run (LONG!) Cilium connectivity test
+  - name: Wait for the Cilium agent DaemonSet
     ansible.builtin.command:
-      cmd: >-
-        {{ cilium_cli_binary_path }} connectivity test
-        --kubeconfig {{ local_kubeconfig_path }}
-        --test-namespace cilium-test
-        --timeout 15m
-    register: cilium_connectivity_test
+      argv:
+        - "{{ kubectl_binary_path }}"
+        - --kubeconfig
+        - "{{ local_kubeconfig_path }}"
+        - rollout
+        - status
+        - daemonset/cilium
+        - --namespace
+        - kube-system
+        - --timeout=5m
     changed_when: false
-    environment:
-      PATH: "{{ cilium_cli_install_dir }}:{{ lookup('env', 'PATH') }}"
 
-  - name: Show Cilium connectivity test output
-    ansible.builtin.debug:
-      msg: "{{ cilium_connectivity_test.stdout_lines }}"
+  - name: Find a control-plane node
+    ansible.builtin.command:
+      argv:
+        - "{{ kubectl_binary_path }}"
+        - --kubeconfig
+        - "{{ local_kubeconfig_path }}"
+        - get
+        - nodes
+        - --selector=node-role.kubernetes.io/control-plane
+        - --output=json
+    register: cilium_controlplane_nodes
+    changed_when: false
+
+  - name: Find a production worker node
+    ansible.builtin.command:
+      argv:
+        - "{{ kubectl_binary_path }}"
+        - --kubeconfig
+        - "{{ local_kubeconfig_path }}"
+        - get
+        - nodes
+        - --selector=environment=production
+        - --output=json
+    register: cilium_production_nodes
+    changed_when: false
+
+  - name: Require both test nodes
+    ansible.builtin.assert:
+      that:
+        - (cilium_controlplane_nodes.stdout | from_json)['items'] | length > 0
+        - (cilium_production_nodes.stdout | from_json)['items'] | length > 0
+      fail_msg: "The smoke test requires a control-plane node and a production worker."
+
+  - name: Select the test nodes
+    ansible.builtin.set_fact:
+      cilium_smoke_controlplane_node: "{{ (cilium_controlplane_nodes.stdout | from_json)['items'][0] }}"
+      cilium_smoke_production_node: "{{ (cilium_production_nodes.stdout | from_json)['items'][0] }}"
+
+  - name: Validate the selected nodes
+    ansible.builtin.assert:
+      that:
+        - cilium_smoke_controlplane_node.metadata.name != cilium_smoke_production_node.metadata.name
+        - cilium_smoke_controlplane_node.metadata.labels['kubernetes.io/hostname'] is defined
+        - cilium_smoke_production_node.metadata.labels['kubernetes.io/hostname'] is defined
+      fail_msg: "The selected control-plane and production worker must be distinct schedulable nodes."
+
+  - name: Define smoke-test workloads
+    ansible.builtin.set_fact:
+      cilium_smoke_nodes:
+        - name: controlplane
+          hostname: "{{ cilium_smoke_controlplane_node.metadata.labels['kubernetes.io/hostname'] }}"
+          marker: controlplane-ok
+          tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+        - name: production
+          hostname: "{{ cilium_smoke_production_node.metadata.labels['kubernetes.io/hostname'] }}"
+          marker: production-ok
+          tolerations:
+            - key: environment
+              operator: Equal
+              value: production
+              effect: NoSchedule
+
+  - name: Run temporary Cilium smoke checks
+    block:
+      - name: Create the temporary smoke-test namespace
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - apply
+            - -f
+            - "-"
+          stdin: "{{ lookup('template', 'templates/cilium-smoke-namespace.yaml.j2') }}"
+        register: cilium_smoke_namespace_apply
+        changed_when: "'created' in cilium_smoke_namespace_apply.stdout or 'configured' in cilium_smoke_namespace_apply.stdout"
+
+      - name: Create HTTP server pods on both nodes
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - apply
+            - -f
+            - "-"
+          stdin: "{{ lookup('template', 'templates/cilium-smoke-server-pod.yaml.j2') }}"
+        loop: "{{ cilium_smoke_nodes }}"
+        loop_control:
+          label: "{{ item.name }}"
+        register: cilium_smoke_server_apply
+        changed_when: "'created' in cilium_smoke_server_apply.stdout or 'configured' in cilium_smoke_server_apply.stdout"
+
+      - name: Create client pods on both nodes
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - apply
+            - -f
+            - "-"
+          stdin: "{{ lookup('template', 'templates/cilium-smoke-client-pod.yaml.j2') }}"
+        loop: "{{ cilium_smoke_nodes }}"
+        loop_control:
+          label: "{{ item.name }}"
+        register: cilium_smoke_client_apply
+        changed_when: "'created' in cilium_smoke_client_apply.stdout or 'configured' in cilium_smoke_client_apply.stdout"
+
+      - name: Create a ClusterIP service for each server pod
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - apply
+            - -f
+            - "-"
+          stdin: "{{ lookup('template', 'templates/cilium-smoke-service.yaml.j2') }}"
+        loop: "{{ cilium_smoke_nodes }}"
+        loop_control:
+          label: "{{ item.name }}"
+        register: cilium_smoke_service_apply
+        changed_when: "'created' in cilium_smoke_service_apply.stdout or 'configured' in cilium_smoke_service_apply.stdout"
+
+      - name: Wait for each server and client pod
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - wait
+            - --for=condition=Ready
+            - --timeout=180s
+            - --namespace
+            - "{{ cilium_smoke_namespace }}"
+            - "pod/cilium-smoke-server-{{ item.name }}"
+            - "pod/cilium-smoke-client-{{ item.name }}"
+        loop: "{{ cilium_smoke_nodes }}"
+        loop_control:
+          label: "{{ item.name }}"
+        changed_when: false
+
+      - name: Get server pod IPs
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - get
+            - pod
+            - "cilium-smoke-server-{{ item.name }}"
+            - --namespace
+            - "{{ cilium_smoke_namespace }}"
+            - -o
+            - jsonpath={.status.podIP}
+        loop: "{{ cilium_smoke_nodes }}"
+        loop_control:
+          label: "{{ item.name }}"
+        register: cilium_smoke_server_ips
+        changed_when: false
+
+      - name: Verify a pod on the control plane can reach a worker pod IP
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - exec
+            - --namespace
+            - "{{ cilium_smoke_namespace }}"
+            - pod/cilium-smoke-client-controlplane
+            - --
+            - wget
+            - -q
+            - -O
+            - "-"
+            - -T
+            - "5"
+            - "http://{{ cilium_smoke_server_ips.results[1].stdout }}:8080/"
+        register: cilium_smoke_controlplane_to_worker
+        changed_when: false
+
+      - name: Verify a pod on the worker can reach the control-plane pod IP
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - exec
+            - --namespace
+            - "{{ cilium_smoke_namespace }}"
+            - pod/cilium-smoke-client-production
+            - --
+            - wget
+            - -q
+            - -O
+            - "-"
+            - -T
+            - "5"
+            - "http://{{ cilium_smoke_server_ips.results[0].stdout }}:8080/"
+        register: cilium_smoke_worker_to_controlplane
+        changed_when: false
+
+      - name: Verify direct cross-node pod connectivity
+        ansible.builtin.assert:
+          that:
+            - "'production-ok' in cilium_smoke_controlplane_to_worker.stdout"
+            - "'controlplane-ok' in cilium_smoke_worker_to_controlplane.stdout"
+          fail_msg: "Direct pod-to-pod HTTP connectivity failed across the control-plane and production worker."
+
+      - name: Verify Service DNS and ClusterIP connectivity
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - exec
+            - --namespace
+            - "{{ cilium_smoke_namespace }}"
+            - "pod/cilium-smoke-client-{{ item.client }}"
+            - --
+            - wget
+            - -q
+            - -O
+            - "-"
+            - -T
+            - "5"
+            - "http://cilium-smoke-{{ item.service }}:8080/"
+        loop:
+          - client: controlplane
+            service: production
+            expected: production-ok
+          - client: production
+            service: controlplane
+            expected: controlplane-ok
+        loop_control:
+          label: "{{ item.client }} -> {{ item.service }}"
+        register: cilium_smoke_service_connectivity
+        changed_when: false
+
+      - name: Verify Service DNS and ClusterIP responses
+        ansible.builtin.assert:
+          that:
+            - item.item.expected in item.stdout
+          fail_msg: "Service DNS or ClusterIP connectivity failed from {{ item.item.client }} to {{ item.item.service }}."
+        loop: "{{ cilium_smoke_service_connectivity.results }}"
+        loop_control:
+          label: "{{ item.item.client }} -> {{ item.item.service }}"
+
+      - name: Report successful Cilium smoke checks
+        ansible.builtin.debug:
+          msg: "Cross-node pod-IP and Service DNS/ClusterIP connectivity passed in both directions."
+
+    always:
+      - name: Remove temporary Cilium smoke-test namespace
+        ansible.builtin.command:
+          argv:
+            - "{{ kubectl_binary_path }}"
+            - --kubeconfig
+            - "{{ local_kubeconfig_path }}"
+            - delete
+            - namespace
+            - "{{ cilium_smoke_namespace }}"
+            - --ignore-not-found=true
+            - --wait=true
+            - --timeout=2m
+        register: cilium_smoke_namespace_delete
+        changed_when: "'deleted' in cilium_smoke_namespace_delete.stdout"

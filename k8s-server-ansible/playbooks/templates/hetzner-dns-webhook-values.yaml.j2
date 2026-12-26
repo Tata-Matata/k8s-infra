@@ -1,0 +1,9 @@
+# Run the webhook on production workers and tolerate their NoSchedule taint.
+nodeSelector:
+  environment: "{{ hetzner_dns_webhook_environment }}"
+
+tolerations:
+  - key: environment
+    operator: Equal
+    value: "{{ hetzner_dns_webhook_environment }}"
+    effect: NoSchedule

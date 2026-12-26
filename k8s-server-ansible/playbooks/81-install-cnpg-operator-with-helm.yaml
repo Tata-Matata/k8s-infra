@@ -1,0 +1,113 @@
+# Install the CloudNativePG operator for Postgres SQL and its cluster-scoped CRDs.
+- name: Install CloudNativePG operator from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    cnpg_values_file: /tmp/k8s-infra-cnpg-values.yaml
+    cnpg_chart_version: "{{ hostvars[groups['controlplanes'][0]]['cnpg_chart_version'] }}"
+    cnpg_operator_environment: "{{ hostvars[groups['controlplanes'][0]]['cnpg_operator_environment'] }}"
+  tasks:
+    - name: Require local Helm and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local CNPG prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+
+    - name: Add the CloudNativePG Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - cnpg
+          - https://cloudnative-pg.github.io/charts
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the CloudNativePG Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - cnpg
+      changed_when: false
+
+    - name: Install CloudNativePG operator and CRDs
+      block:
+        - name: Render CloudNativePG Helm values
+          ansible.builtin.template:
+            src: templates/cnpg-values.yaml.j2
+            dest: "{{ cnpg_values_file }}"
+            mode: "0600"
+
+        - name: Install CloudNativePG
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - cnpg
+              - cnpg/cloudnative-pg
+              - --version
+              - "{{ cnpg_chart_version }}"
+              - --namespace
+              - cnpg-system
+              - --create-namespace
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ cnpg_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: cnpg_install
+          changed_when: true
+      always:
+        - name: Remove rendered CloudNativePG values file
+          ansible.builtin.file:
+            path: "{{ cnpg_values_file }}"
+            state: absent
+
+    # VALIDATE
+    - name: Wait for the CloudNativePG operator deployment
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - rollout
+          - status
+          - deployment/cnpg-cloudnative-pg
+          - --namespace
+          - cnpg-system
+          - --timeout=5m
+      changed_when: false
+
+    - name: Wait for CloudNativePG CRDs
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - wait
+          - --for=condition=Established
+          - --timeout=2m
+          - crd/backups.postgresql.cnpg.io
+          - crd/clusters.postgresql.cnpg.io
+          - crd/poolers.postgresql.cnpg.io
+          - crd/scheduledbackups.postgresql.cnpg.io
+      changed_when: false

@@ -10,6 +10,7 @@ all:
         worker-1:
           ansible_host: 10.50.1.1
           private_ip: 10.50.1.1
+          node_environment: production
     k8s_cluster:
       children:
         controlplanes:

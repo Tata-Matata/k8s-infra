@@ -1,0 +1,9 @@
+# Apply scheduling defaults to all Argo CD components.
+global:
+  nodeSelector:
+    environment: "{{ argocd_environment }}"
+  tolerations:
+    - key: environment
+      operator: Equal
+      value: "{{ argocd_environment }}"
+      effect: NoSchedule

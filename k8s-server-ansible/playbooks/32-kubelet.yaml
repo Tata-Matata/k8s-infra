@@ -17,6 +17,15 @@
         - private_ip | length > 0
       fail_msg: "private_ip must be set in inventory for each Kubernetes node"
 
+  - name: Require a supported environment for worker nodes
+    ansible.builtin.assert:
+      that:
+        - node_environment is defined
+        - (node_environment | default('')) in ['production', 'staging', 'feature']
+      fail_msg: >-
+        Set node_environment to production, staging, or feature for every worker.
+    when: "'workers' in group_names"
+
   # Update apt package index 
   - name: Update apt package index
     ansible.builtin.apt:
@@ -33,11 +42,13 @@
       name: kubelet
       selection: hold
 
-  - name: Persist kubelet node IP
+  # Register worker environment metadata before the kubelet first joins.
+  - name: Persist kubelet node registration settings
     ansible.builtin.lineinfile:
       path: /etc/default/kubelet
       regexp: '^KUBELET_EXTRA_ARGS='
-      line: 'KUBELET_EXTRA_ARGS="--node-ip={{ kubelet_node_ip }}"'
+      line: >-
+        KUBELET_EXTRA_ARGS="--node-ip={{ kubelet_node_ip }}{% if 'workers' in group_names %} --node-labels=environment={{ node_environment }} --register-with-taints=environment={{ node_environment }}:NoSchedule{% endif %}"
       create: true
       mode: '0644'
       owner: root
