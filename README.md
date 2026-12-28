@@ -17,12 +17,19 @@ The order matters:
 
 1. `global/ssh_keys` registers the SSH key in Hetzner and exports the key ID.
 2. `core_network` creates the private network and subnet used by the cluster nodes.
-3. `k8s_servers` creates the controlplane and worker servers and attaches them to the network and firewalls.
+3. `k8s_servers` creates the controlplane and worker servers, firewall rules, and public ingress Load Balancer.
 
 The `k8s_servers` stack also creates a Hetzner private network route `0.0.0.0/0`
 through `controlplane-1`. This is required because worker nodes do not have public
 IP addresses and need `controlplane-1` to act as a NAT gateway for outbound
 internet access.
+
+The same stack manages an `lb11` Load Balancer with public TCP port `443`
+forwarded to worker NodePort `30443`. TLS passes through the Load Balancer and
+is terminated by Traefik. Its private IP is `10.50.1.100`; worker offsets are
+restricted to `1`-`99` to reserve that address. Before the first Terraform
+apply, delete the manually managed Load Balancer in Hetzner Console; this
+configuration creates a new one and does not import the old resource.
 
 ### SSH access for cluster admin 
 
@@ -243,6 +250,8 @@ least one production worker in inventory for those components.
 - `84-install-hetzner-dns-webhook-with-helm.yaml` installs the DNS solver and shared
   Let's Encrypt production `ClusterIssuer`. Individual app certificates and
   Ingresses remain app-owned and should reference this ClusterIssuer.
+- `90-install-argocd-with-helm.yaml` installs Argo CD for future GitOps
+  application management.
 
 The chart versions are pinned in
 `k8s-server-ansible/inventory/group_vars/k8s_cluster.yaml`. 
@@ -293,6 +302,55 @@ This bootstraps the Argo CD installation only; it does not yet configure
 Argo CD `Application` resources to track this repository or application
 repositories. Add those separately once the desired GitOps sync model and
 repository paths are defined.
+
+### Access Argo CD locally
+
+For local-only access, forward the Argo CD server's HTTPS service port to
+localhost. This does not require public DNS, an Ingress, or opening a firewall
+port:
+
+```bash
+~/.local/bin/kubectl \
+  --kubeconfig ~/kubernetes/k8s-infra/admin.conf \
+  --namespace argocd \
+  port-forward service/argocd-server 8080:443
+```
+
+Keep the command running and open <https://localhost:8080>. Stop the
+port-forward with `Ctrl+C`. The browser may warn that Argo CD's default
+certificate is not trusted.
+
+The default username is `admin`. If the initial admin Secret is present, get
+its password locally with:
+
+```bash
+~/.local/bin/kubectl \
+  --kubeconfig ~/kubernetes/k8s-infra/admin.conf \
+  --namespace argocd \
+  get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 --decode
+```
+
+To change the admin password, keep the port-forward running, install the
+Argo CD CLI on your computer, and use its interactive prompts:
+
+```bash
+argocd login localhost:8080 \
+  --username admin \
+  --insecure \
+  --prompts-enabled
+argocd account update-password --prompts-enabled
+```
+
+After confirming you can log in with the new password, remove the
+initial-password Secret:
+
+```bash
+~/.local/bin/kubectl \
+  --kubeconfig ~/kubernetes/k8s-infra/admin.conf \
+  --namespace argocd \
+  delete secret argocd-initial-admin-secret
+```
 
 The CNPG playbook verifies its own operator and CRDs after installation.
 

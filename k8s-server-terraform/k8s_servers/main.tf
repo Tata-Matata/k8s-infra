@@ -88,6 +88,19 @@ module "worker" {
 
 }
 
+module "hetzner_load_balancer" {
+  source = "../modules/hetzner_load_balancer"
+
+  name               = "k8s-public-ingress"
+  load_balancer_type = "lb11"
+  location           = var.server_location
+  subnet_id          = data.terraform_remote_state.core_network.outputs.subnet_id
+  subnet_cidr        = data.terraform_remote_state.core_network.outputs.subnet_cidr
+  target_server_ids = {
+    for name, worker in module.worker : name => worker.server_id
+  }
+}
+
 resource "hcloud_network_route" "private_default_via_nat" {
   // Private-only workers have no public egress, so Hetzner routes their default
   // traffic through the first control plane, which performs NAT to the internet.
