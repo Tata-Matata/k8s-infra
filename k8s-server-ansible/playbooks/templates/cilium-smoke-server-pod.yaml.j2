@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "cilium-smoke-server-{{ item.name }}"
+  namespace: "{{ cilium_smoke_namespace }}"
+  labels:
+    app: cilium-connectivity-smoke
+    role: server
+    node: "{{ item.name }}"
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: "{{ item.hostname }}"
+  tolerations:
+{% for toleration in item.tolerations %}
+    - key: "{{ toleration.key }}"
+      operator: "{{ toleration.operator }}"
+{% if toleration.value is defined %}
+      value: "{{ toleration.value }}"
+{% endif %}
+      effect: "{{ toleration.effect }}"
+{% endfor %}
+  containers:
+    - name: http-server
+      image: "{{ cilium_smoke_image }}"
+      imagePullPolicy: IfNotPresent
+      command:
+        - /bin/sh
+        - -c
+      args:
+        - "echo {{ item.marker }} > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"
+      ports:
+        - name: http
+          containerPort: 8080
+      readinessProbe:
+        httpGet:
+          path: /
+          port: 8080
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+  restartPolicy: Always

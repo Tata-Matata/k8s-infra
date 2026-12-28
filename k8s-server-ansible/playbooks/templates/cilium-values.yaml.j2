@@ -36,7 +36,21 @@ hubble:
   enabled: {{ cilium_hubble_enabled | lower }}
   relay:
     enabled: {{ cilium_hubble_relay_enabled | lower }}
+    nodeSelector:
+      environment: "{{ cilium_hubble_node_environment }}"
+    tolerations:
+      - key: environment
+        operator: Equal
+        value: "{{ cilium_hubble_node_environment }}"
+        effect: NoSchedule
   ui:
     enabled: {{ cilium_hubble_ui_enabled | lower }}
+    nodeSelector:
+      environment: "{{ cilium_hubble_node_environment }}"
+    tolerations:
+      - key: environment
+        operator: Equal
+        value: "{{ cilium_hubble_node_environment }}"
+        effect: NoSchedule
 operator:
   replicas: {{ [groups['controlplanes'] | length, 2] | min }}

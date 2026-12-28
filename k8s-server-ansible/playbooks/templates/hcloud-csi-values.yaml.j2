@@ -1,0 +1,16 @@
+controller:
+  nodeSelector:
+    environment: "{{ hcloud_csi_controller_environment }}"
+  tolerations:
+    - key: environment
+      operator: Equal
+      value: "{{ hcloud_csi_controller_environment }}"
+      effect: NoSchedule
+
+# Allow the CSI node-plugin DaemonSet onto workers with any environment
+# NoSchedule taint; this doesn't select nodes or tolerate unrelated taints.
+node:
+  tolerations:
+    - key: environment
+      operator: Exists
+      effect: NoSchedule

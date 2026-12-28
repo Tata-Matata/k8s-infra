@@ -20,7 +20,7 @@ control_plane_endpoint: ""
 pod_network_cidr: "192.168.0.0/16"
 
 # Cilium
-cilium_version: "1.20.2"
+cilium_version: "1.20.6"
 cilium_namespace: kube-system
 cilium_routing_mode: tunnel
 cilium_tunnel_protocol: vxlan
@@ -30,6 +30,28 @@ cilium_release_name: cilium
 cilium_hubble_enabled: true
 cilium_hubble_relay_enabled: true
 cilium_hubble_ui_enabled: true
+cilium_hubble_node_environment: production
+
+# Shared cluster services
+hcloud_csi_chart_version: "2.25.0"
+# controller pods will tolerate production taint on worker node dedicated to production environment
+hcloud_csi_controller_environment: production
+cnpg_chart_version: "0.30.0"
+cnpg_operator_environment: production
+traefik_chart_version: "43.4.0"
+traefik_environment: production
+cert_manager_version: "v1.22.0"
+# cert-manager controllers and the startup API check run on production workers.
+cert_manager_environment: production
+hetzner_dns_webhook_chart_version: "0.10.0"
+# Run the Hetzner DNS webhook on production workers.
+hetzner_dns_webhook_environment: production
+argocd_chart_version: "10.20.14"
+argocd_namespace: argocd
+# Argo CD components run on production workers.
+argocd_environment: production
+letsencrypt_email: nikolaevata@pm.me
+traefik_node_port: 30443
 
 # CIS CAT Lite
 cis_cat_install_dir: /opt/CIS-CAT-Lite

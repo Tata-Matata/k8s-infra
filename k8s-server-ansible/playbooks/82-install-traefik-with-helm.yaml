@@ -1,0 +1,98 @@
+# Install Traefik with the shared HTTPS ingress configuration.
+- name: Install Traefik from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    traefik_values_file: /tmp/k8s-infra-traefik-values.yaml
+    traefik_chart_version: "{{ hostvars[groups['controlplanes'][0]]['traefik_chart_version'] }}"
+    traefik_environment: "{{ hostvars[groups['controlplanes'][0]]['traefik_environment'] }}"
+    traefik_node_port: "{{ hostvars[groups['controlplanes'][0]]['traefik_node_port'] }}"
+  tasks:
+    - name: Require local Helm and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local Traefik prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+
+    - name: Add the Traefik Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - traefik
+          - https://traefik.github.io/charts
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the Traefik Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - traefik
+      changed_when: false
+
+    - name: Install Traefik ingress controller
+      block:
+        - name: Render Traefik Helm values
+          ansible.builtin.template:
+            src: templates/traefik-values.yaml.j2
+            dest: "{{ traefik_values_file }}"
+            mode: "0600"
+
+        - name: Install Traefik
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - traefik
+              - traefik/traefik
+              - --version
+              - "{{ traefik_chart_version }}"
+              - --namespace
+              - traefik
+              - --create-namespace
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ traefik_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: traefik_install
+          changed_when: true
+      always:
+        - name: Remove rendered Traefik values file
+          ansible.builtin.file:
+            path: "{{ traefik_values_file }}"
+            state: absent
+
+    - name: Verify the Traefik deployment is available
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - rollout
+          - status
+          - deployment/traefik
+          - --namespace
+          - traefik
+          - --timeout=5m
+      changed_when: false

@@ -13,7 +13,7 @@ variable "controlplane_offsets" {
   type = map(number)
   default = {
     controlplane-1 = 101
-     ##add here
+    ##add here
     # controlplane-2 = 102
   }
 
@@ -30,14 +30,14 @@ variable "worker_offsets" {
   default = {
     worker-1 = 1
     ##add here
-    # worker-2 = 2
+    worker-2 = 2
   }
 
   validation {
     condition = alltrue([
-      for offset in values(var.worker_offsets) : offset >= 1 && offset <= 100
+      for offset in values(var.worker_offsets) : offset >= 1 && offset <= 99
     ]) && length(distinct(values(var.worker_offsets))) == length(values(var.worker_offsets))
-    error_message = "worker_offsets values must be unique and between 1 and 100."
+    error_message = "worker_offsets values must be unique and between 1 and 99; offset 100 is reserved for the Load Balancer."
   }
 }
 

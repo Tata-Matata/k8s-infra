@@ -1,0 +1,22 @@
+crds:
+  enabled: true
+
+# Place every cert-manager component, including the startup check Job, on production workers.
+global:
+  nodeSelector:
+    environment: "{{ cert_manager_environment }}"
+
+tolerations: &production_tolerations
+  - key: environment
+    operator: Equal
+    value: "{{ cert_manager_environment }}"
+    effect: NoSchedule
+
+webhook:
+  tolerations: *production_tolerations
+
+cainjector:
+  tolerations: *production_tolerations
+
+startupapicheck:
+  tolerations: *production_tolerations

@@ -1,0 +1,114 @@
+# Install cert-manager and wait for its CRDs and controllers to become ready.
+- name: Install cert-manager from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    cert_manager_values_file: /tmp/k8s-infra-cert-manager-values.yaml
+    cert_manager_version: "{{ hostvars[groups['controlplanes'][0]]['cert_manager_version'] }}"
+    cert_manager_environment: "{{ hostvars[groups['controlplanes'][0]]['cert_manager_environment'] }}"
+  tasks:
+    - name: Require local Helm, kubectl, and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local cert-manager prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+
+    - name: Add the Jetstack Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - jetstack
+          - https://charts.jetstack.io
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the Jetstack Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - jetstack
+      changed_when: false
+
+    - name: Install cert-manager and its CRDs with Helm
+      block:
+        - name: Render cert-manager Helm values
+          ansible.builtin.template:
+            src: templates/cert-manager-values.yaml.j2
+            dest: "{{ cert_manager_values_file }}"
+            mode: "0600"
+
+        - name: Install cert-manager
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - cert-manager
+              - jetstack/cert-manager
+              - --version
+              - "{{ cert_manager_version }}"
+              - --namespace
+              - cert-manager
+              - --create-namespace
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ cert_manager_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: cert_manager_install
+          changed_when: true
+      always:
+        - name: Remove rendered cert-manager values file
+          ansible.builtin.file:
+            path: "{{ cert_manager_values_file }}"
+            state: absent
+
+    - name: Wait for cert-manager deployments
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - rollout
+          - status
+          - "deployment/{{ item }}"
+          - --namespace
+          - cert-manager
+          - --timeout=5m
+      loop:
+        - cert-manager
+        - cert-manager-cainjector
+        - cert-manager-webhook
+      changed_when: false
+
+    - name: Wait for cert-manager CRDs
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - wait
+          - --for=condition=Established
+          - --timeout=2m
+          - crd/clusterissuers.cert-manager.io
+          - crd/certificates.cert-manager.io
+      changed_when: false

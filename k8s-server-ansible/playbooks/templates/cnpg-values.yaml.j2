@@ -1,0 +1,10 @@
+# Place the CNPG operator on nodes in the configured environment and allow
+# its matching NoSchedule taint. PostgreSQL cluster pods need separate rules.
+nodeSelector:
+  environment: "{{ cnpg_operator_environment }}"
+
+tolerations:
+  - key: environment
+    operator: Equal
+    value: "{{ cnpg_operator_environment }}"
+    effect: NoSchedule

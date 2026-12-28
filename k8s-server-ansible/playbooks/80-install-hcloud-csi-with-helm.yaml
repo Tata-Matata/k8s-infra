@@ -1,0 +1,157 @@
+# Install the Hetzner CSI driver and its hcloud-volumes StorageClass.
+# Kubernetes uses the Hetzner CSI driver to provision and attach cloud volumes for PersistentVolumeClaims. 
+# The CNPG Cluster resource requests the hcloud-volumes StorageClass and a volume.
+# Without the driver providing that StorageClass and handling the volume, 
+# the database PVC can’t get storage, so PostgreSQL can’t start successfully.
+
+# Install the CSI chart once per cluster, not once per control-plane node. 
+# The Helm command applies cluster-wide resources through the Kubernetes API.
+# The chart creates a CSI controller and a node plugin DaemonSet. 
+# the playbook runs the Helm command once, from localhost, using the cluster kubeconfig
+- name: Install Hetzner CSI driver from the admin workstation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    helm_binary_path: "{{ helm_install_dir }}/helm"
+    kubectl_binary_path: "{{ kubectl_local_install_dir }}/kubectl"
+    hcloud_csi_values_file: /tmp/k8s-infra-hcloud-csi-values.yaml
+    hcloud_csi_chart_version: "{{ hostvars[groups['controlplanes'][0]]['hcloud_csi_chart_version'] }}"
+    hcloud_csi_controller_environment: "{{ hostvars[groups['controlplanes'][0]]['hcloud_csi_controller_environment'] }}"
+  tasks:
+    - name: Require local Helm and kubeconfig
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ helm_binary_path }}"
+        - "{{ kubectl_binary_path }}"
+        - "{{ local_kubeconfig_path }}"
+      register: local_prerequisites
+
+    - name: Fail if a local CSI prerequisite is missing
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Required local file is missing: {{ item.stat.path }}"
+      loop: "{{ local_prerequisites.results }}"
+    #Hetzner CSI driver needs hetzner_cloud_api_token so it can authenticate 
+    # to the Hetzner Cloud API and manage the actual block volumes —
+    # such as creating a volume when a PVC requests one and attaching it to a node.
+    # The playbook stores the token in the cluster as Secret hcloud in kube-system; 
+    # the CSI driver reads it. 
+    - name: Require the Hetzner Cloud API token
+      ansible.builtin.assert:
+        that:
+          - hetzner_cloud_api_token is defined
+          - hetzner_cloud_api_token | length > 0
+        fail_msg: >-
+          Provide hetzner_cloud_api_token through an Ansible Vault file.
+          See the k8s-infra README.
+
+    - name: Add the Hetzner Helm repository
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - add
+          - hcloud
+          - https://charts.hetzner.cloud
+      register: helm_repository_add
+      changed_when: "'has been added' in helm_repository_add.stdout"
+
+    - name: Update the Hetzner Helm repository index
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - repo
+          - update
+          - hcloud
+      changed_when: false
+
+    - name: Create the Hetzner Cloud CSI token Secret
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - apply
+          - -f
+          - "-"
+        stdin: >-
+          {{
+            {
+              'apiVersion': 'v1',
+              'kind': 'Secret',
+              'metadata': {'name': 'hcloud', 'namespace': 'kube-system'},
+              'type': 'Opaque',
+              'stringData': {'token': hetzner_cloud_api_token}
+            } | to_nice_yaml
+          }}
+      register: hcloud_secret_apply
+      changed_when: >-
+        'created' in hcloud_secret_apply.stdout or
+        'configured' in hcloud_secret_apply.stdout
+      no_log: false
+
+    - name: Install Hetzner CSI driver and hcloud-volumes StorageClass
+      block:
+        - name: Render Hetzner CSI Helm values
+          ansible.builtin.template:
+            src: templates/hcloud-csi-values.yaml.j2
+            dest: "{{ hcloud_csi_values_file }}"
+            mode: "0600"
+
+        - name: Install Hetzner CSI
+          ansible.builtin.command:
+            argv:
+              - "{{ helm_binary_path }}"
+              - upgrade
+              - --install
+              - hcloud-csi
+              - hcloud/hcloud-csi
+              - --version
+              - "{{ hcloud_csi_chart_version }}"
+              - --namespace
+              - kube-system
+              - --kubeconfig
+              - "{{ local_kubeconfig_path }}"
+              - --values
+              - "{{ hcloud_csi_values_file }}"
+              - --wait
+              - --timeout
+              - 10m
+          register: hcloud_csi_install
+          changed_when: true
+      always:
+        - name: Remove rendered Hetzner CSI values file
+          ansible.builtin.file:
+            path: "{{ hcloud_csi_values_file }}"
+            state: absent
+
+    - name: Wait for the Hetzner CSI controller
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - rollout
+          - status
+          - deployment/hcloud-csi-controller
+          - --namespace
+          - kube-system
+          - --timeout=5m
+      changed_when: false
+
+    - name: Wait for the Hetzner CSI node plugin
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl_binary_path }}"
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - rollout
+          - status
+          - daemonset/hcloud-csi-node
+          - --namespace
+          - kube-system
+          - --timeout=5m
+      changed_when: false
