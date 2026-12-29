@@ -1,5 +1,5 @@
 # Generate fresh join data on the first control plane and use it to add any
-# additional control-plane nodes declared in inventory.
+# additional control-plane nodes defined in inventory.
 - name: Prepare additional control plane join command
   hosts: controlplanes[0]
   gather_facts: false
@@ -48,15 +48,38 @@
   hosts: controlplanes
   gather_facts: false
   tasks:
+  - name: Check whether control plane is already joined
+    ansible.builtin.stat:
+      path: "{{ kubeconfig_path }}"
+    register: controlplane_admin_conf
+
   - name: Stop kubelet service before control plane join
     ansible.builtin.systemd_service:
       name: kubelet
       enabled: true
       state: stopped
-    when: inventory_hostname != groups['controlplanes'][0]
+    when:
+      - inventory_hostname != groups['controlplanes'][0]
+      - not controlplane_admin_conf.stat.exists
 
   - name: Join node as additional control plane
     ansible.builtin.command: "{{ hostvars['localhost'].controlplane_join_command }}"
     args:
       creates: "{{ kubeconfig_path }}"
-    when: inventory_hostname != groups['controlplanes'][0]
+    when:
+      - inventory_hostname != groups['controlplanes'][0]
+      - not controlplane_admin_conf.stat.exists
+
+  - name: Ensure kubelet service is running on control planes
+    ansible.builtin.systemd_service:
+      name: kubelet
+      enabled: true
+      state: started
+
+  - name: Wait for kubelet to become active on control planes
+    ansible.builtin.command: systemctl is-active kubelet
+    register: controlplane_kubelet_active
+    changed_when: false
+    retries: 10
+    delay: 6
+    until: controlplane_kubelet_active.rc == 0

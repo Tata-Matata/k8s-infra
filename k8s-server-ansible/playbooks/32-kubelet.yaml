@@ -79,10 +79,10 @@
   - name: Gather service facts
     ansible.builtin.service_facts:
   
-  - name: Verify kubelet is enabled and running
+  # A fresh kubelet may restart until kubeadm writes its bootstrap config.
+  - name: Verify kubelet is enabled before cluster bootstrap
     ansible.builtin.assert:
       that: 
         - "'kubelet.service' in ansible_facts.services"
         - ansible_facts.services['kubelet.service'].status == 'enabled'
-        - ansible_facts.services['kubelet.service'].state == 'running'
-      fail_msg: "kubelet service is not enabled and running"
+      fail_msg: "kubelet service is not enabled"

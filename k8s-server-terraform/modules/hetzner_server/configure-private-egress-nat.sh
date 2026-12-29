@@ -10,6 +10,21 @@ set -euo pipefail
 
 sysctl_config_path="/etc/sysctl.d/99-k8s-private-egress.conf"
 
+log_interface_status() {
+  local interface="$1"
+  local interface_flags
+  local interface_operstate
+
+  interface_flags="$(ip -o link show dev "${interface}" | awk -F '[<>]' '{ print $2 }')"
+  interface_operstate="$(<"/sys/class/net/${interface}/operstate")"
+
+  if [[ ",${interface_flags}," == *,UP,* ]]; then
+    echo "Interface ${interface} status: administrative UP (operational: ${interface_operstate})"
+  else
+    echo "Interface ${interface} status: administrative DOWN (operational: ${interface_operstate})"
+  fi
+}
+
 # ------------------------------------------------------------
 # Find the public-facing network interface
 # ------------------------------------------------------------
@@ -56,10 +71,29 @@ private_interface="$(ip -o link show | awk -F': ' -v public_interface="${public_
   }
 ')"
 
-if [[ -z "${public_interface}" || -z "${private_interface}" ]]; then
-  echo "Could not determine public/private interfaces for NAT" >&2
+if [[ -z "${public_interface}" ]]; then
+  echo "Could not determine public interface for NAT" >&2
   exit 1
 fi
+
+echo "Found public interface: ${public_interface}"
+
+if [[ -z "${private_interface}" ]]; then
+  echo "Could not determine private interface for NAT" >&2
+  exit 1
+fi
+
+echo "Found private interface: ${private_interface}"
+log_interface_status "${public_interface}"
+log_interface_status "${private_interface}"
+
+private_interface_ipv4="$(ip -4 -o address show dev "${private_interface}" scope global | awk '{ print $4 }')"
+if [[ -z "${private_interface_ipv4}" ]]; then
+  echo "No IPv4 address is configured on private interface ${private_interface}" >&2
+  exit 1
+fi
+
+echo "Private interface ${private_interface} IPv4 address: ${private_interface_ipv4}"
 
 # ------------------------------------------------------------
 # Enable IPv4 forwarding persistently, then reload sysctl so the new setting is

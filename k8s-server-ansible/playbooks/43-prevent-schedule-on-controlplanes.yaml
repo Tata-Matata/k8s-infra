@@ -1,5 +1,5 @@
-# Keep the default kubeadm behavior so workload pods do not land on control-
-# plane nodes unless they explicitly tolerate the taint.
+# Keep workload pods off control-plane nodes unless they explicitly tolerate
+# the NoSchedule taint.
 - name: Enforce the NoSchedule taint on control-plane nodes
   hosts: controlplanes
   tasks:
@@ -10,7 +10,14 @@
   
   - name: Ensure controlplane taint is present
     ansible.builtin.command: 
-     cmd: kubectl --kubeconfig {{ kubeconfig_path }} taint nodes {{ inventory_hostname }} node-role.kubernetes.io/control-plane=:NoSchedule
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - taint
+        - nodes
+        - "{{ inventory_hostname }}"
+        - "{{ controlplane_taint.key }}={{ controlplane_taint.value }}:{{ controlplane_taint.effect }}"
     register: taint_controlplane
     failed_when: >-
       taint_controlplane.rc != 0 and
@@ -19,12 +26,14 @@
 
   - name: Log taints
     ansible.builtin.command:
-      cmd: kubectl --kubeconfig {{ kubeconfig_path }} get node {{ inventory_hostname }} -o jsonpath={.spec.taints[*].key}
+      cmd: >-
+        kubectl --kubeconfig {{ kubeconfig_path }} get node {{ inventory_hostname }}
+        -o jsonpath={.spec.taints[*].key}
     register: controlplane_taints
     changed_when: false
 
   - name: Check taint exists on controlplane node
     ansible.builtin.assert:
       that:
-        - "'node-role.kubernetes.io/control-plane' in controlplane_taints.stdout"
+        - "controlplane_taint.key in controlplane_taints.stdout"
       fail_msg: "Control plane node is missing the NoSchedule taint"

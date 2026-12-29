@@ -17,6 +17,7 @@
     ansible.builtin.command: containerd --version
     failed_when: false
     register: containerd_installed_version
+    changed_when: false
   - name: Check if the installed version is the desired one
     ansible.builtin.set_fact:
       install_containerd: "{{ containerd_installed_version.rc != 0 or containerd_version not in containerd_installed_version.stdout}}"

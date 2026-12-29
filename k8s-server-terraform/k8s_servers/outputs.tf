@@ -6,12 +6,10 @@ output "controlplane_public_ipv4_addresses" {
   }
 }
 
-output "load_balancer_public_ipv4_address" {
-  description = "Public IPv4 address of the Kubernetes ingress Load Balancer"
-  value       = module.hetzner_load_balancer.public_ipv4_address
-}
-
-output "load_balancer_private_ipv4_address" {
-  description = "Private IPv4 address of the Kubernetes ingress Load Balancer"
-  value       = module.hetzner_load_balancer.private_ipv4_address
+output "worker_server_ids" {
+  description = "Worker server IDs keyed by inventory name"
+  value = {
+    for name, server in module.worker :
+    name => server.server_id
+  }
 }

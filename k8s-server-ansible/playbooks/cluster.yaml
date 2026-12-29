@@ -17,6 +17,7 @@
 - import_playbook: 41-kubeadm-join-controlplanes.yaml
 - import_playbook: 42-kubeadm-join-workers.yaml
 - import_playbook: 43-prevent-schedule-on-controlplanes.yaml
+- import_playbook: 44-configure-coredns-scheduling.yaml
 - import_playbook: 60-kubeconfig-on-laptop.yaml
 - import_playbook: 61-install-kubectl-local.yaml
 - import_playbook: 62-install-helm-local.yaml

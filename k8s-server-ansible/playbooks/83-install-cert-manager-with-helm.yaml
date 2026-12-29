@@ -26,61 +26,18 @@
         fail_msg: "Required local file is missing: {{ item.stat.path }}"
       loop: "{{ local_prerequisites.results }}"
 
-    - name: Add the Jetstack Helm repository
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - add
-          - jetstack
-          - https://charts.jetstack.io
-      register: helm_repository_add
-      changed_when: "'has been added' in helm_repository_add.stdout"
-
-    - name: Update the Jetstack Helm repository index
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - update
-          - jetstack
-      changed_when: false
-
-    - name: Install cert-manager and its CRDs with Helm
-      block:
-        - name: Render cert-manager Helm values
-          ansible.builtin.template:
-            src: templates/cert-manager-values.yaml.j2
-            dest: "{{ cert_manager_values_file }}"
-            mode: "0600"
-
-        - name: Install cert-manager
-          ansible.builtin.command:
-            argv:
-              - "{{ helm_binary_path }}"
-              - upgrade
-              - --install
-              - cert-manager
-              - jetstack/cert-manager
-              - --version
-              - "{{ cert_manager_version }}"
-              - --namespace
-              - cert-manager
-              - --create-namespace
-              - --kubeconfig
-              - "{{ local_kubeconfig_path }}"
-              - --values
-              - "{{ cert_manager_values_file }}"
-              - --wait
-              - --timeout
-              - 10m
-          register: cert_manager_install
-          changed_when: true
-      always:
-        - name: Remove rendered cert-manager values file
-          ansible.builtin.file:
-            path: "{{ cert_manager_values_file }}"
-            state: absent
+    - name: Reconcile cert-manager Helm release
+      ansible.builtin.include_tasks: tasks/reconcile-helm-release.yaml
+      vars:
+        helm_release_name: cert-manager
+        helm_release_namespace: cert-manager
+        helm_chart_name: cert-manager
+        helm_chart_ref: jetstack/cert-manager
+        helm_chart_version: "{{ cert_manager_version }}"
+        helm_repo_name: jetstack
+        helm_repo_url: https://charts.jetstack.io
+        helm_values_template: templates/cert-manager-values.yaml.j2
+        helm_values_file: "{{ cert_manager_values_file }}"
 
     - name: Wait for cert-manager deployments
       ansible.builtin.command:

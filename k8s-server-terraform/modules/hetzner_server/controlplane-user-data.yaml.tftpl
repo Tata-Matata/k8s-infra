@@ -1,10 +1,18 @@
 #cloud-config
 # This control-plane-only cloud-init fragment prepares the first control plane
-# to act as the Linux NAT gateway for private-only workers. Hetzner already
-# brings up both NICs, so this template only enables IPv4 forwarding, installs
-# persistent iptables support, and installs a script that enables IPv4
-# forwarding and adds MASQUERADE/FORWARD rules between the private NIC and the
-# default public NIC.
+# to act as the Linux NAT gateway for private-only workers.
+#
+# Hetzner attaches the private NIC and exposes its network details through
+# metadata, but the guest still has to apply that configuration. On the
+# affected boot, cloud-init's initial network config contained eth0 only,
+# while later metadata identified enp7s0 and its assigned IP. Cloud-init
+# documents that a NIC added while its udev hotplug rules are being installed
+# can miss its add event; the precise timing of this incident was not proven.
+#
+# Replay the network hotplug event during runcmd, after normal cloud-init
+# setup. The handler refreshes metadata, applies the resulting network config,
+# and brings up enp7s0 before the NAT script checks its address and configures
+# forwarding between the private and default public interfaces.
 packages:
   - iptables-persistent
   - netfilter-persistent
@@ -16,4 +24,5 @@ write_files:
       ${indent(6, replace(file("${module_path}/configure-private-egress-nat.sh"), "__PRIVATE_NETWORK_CIDR__", private_network_cidr))}
 
 runcmd:
+  - cloud-init devel hotplug-hook -s net handle --udevaction add -d enp7s0
   - /usr/local/sbin/configure-private-egress-nat.sh

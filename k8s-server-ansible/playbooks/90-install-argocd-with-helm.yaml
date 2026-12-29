@@ -28,61 +28,18 @@
         fail_msg: "Required local file is missing: {{ item.stat.path }}"
       loop: "{{ local_prerequisites.results }}"
 
-    - name: Add the Argo Helm repository
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - add
-          - argo
-          - https://argoproj.github.io/argo-helm
-      register: helm_repository_add
-      changed_when: "'has been added' in helm_repository_add.stdout"
-
-    - name: Update the Argo Helm repository index
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - update
-          - argo
-      changed_when: false
-
-    - name: Install Argo CD
-      block:
-        - name: Render Argo CD Helm values
-          ansible.builtin.template:
-            src: templates/argocd-values.yaml.j2
-            dest: "{{ argocd_values_file }}"
-            mode: "0600"
-
-        - name: Install Argo CD
-          ansible.builtin.command:
-            argv:
-              - "{{ helm_binary_path }}"
-              - upgrade
-              - --install
-              - argocd
-              - argo/argo-cd
-              - --version
-              - "{{ argocd_chart_version }}"
-              - --namespace
-              - "{{ argocd_namespace }}"
-              - --create-namespace
-              - --kubeconfig
-              - "{{ local_kubeconfig_path }}"
-              - --values
-              - "{{ argocd_values_file }}"
-              - --wait
-              - --timeout
-              - 10m
-          register: argocd_install
-          changed_when: true
-      always:
-        - name: Remove rendered Argo CD values file
-          ansible.builtin.file:
-            path: "{{ argocd_values_file }}"
-            state: absent
+    - name: Reconcile Argo CD Helm release
+      ansible.builtin.include_tasks: tasks/reconcile-helm-release.yaml
+      vars:
+        helm_release_name: argocd
+        helm_release_namespace: "{{ argocd_namespace }}"
+        helm_chart_name: argo-cd
+        helm_chart_ref: argo/argo-cd
+        helm_chart_version: "{{ argocd_chart_version }}"
+        helm_repo_name: argo
+        helm_repo_url: https://argoproj.github.io/argo-helm
+        helm_values_template: templates/argocd-values.yaml.j2
+        helm_values_file: "{{ argocd_values_file }}"
 
     - name: Wait for Argo CD deployments
       ansible.builtin.command:

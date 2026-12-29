@@ -1,33 +1,52 @@
-# Restart CoreDNS after Cilium installation so a workload that started before
-# the Cilium CNI was active gets recreated with the expected networking.
-- name: Restart pre-Cilium unmanaged pods
+# Restart CoreDNS after the initial CNI setup so it recreates pods with
+# functioning networking.
+- name: Restart CoreDNS after initial CNI rollout
   hosts: controlplanes[0]
   gather_facts: false
   tasks:
   - name: Log playbook header
     ansible.builtin.debug:
-      msg: "Playbook header: restart workloads that predate the Cilium CNI"
+      msg: "Playbook header: restart CoreDNS after initial CNI installation"
 
-  - name: Restart CoreDNS deployment in kube-system
+  - name: Restart CoreDNS after initial CNI install when placement was already correct
     ansible.builtin.command:
-      cmd: >-
-        kubectl
-        --kubeconfig {{ kubeconfig_path }}
-        -n kube-system
-        rollout restart deployment coredns
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - -n
+        - kube-system
+        - rollout
+        - restart
+        - deployment
+        - coredns
     register: coredns_restart
     changed_when: true
+    when:
+      - cilium_release_was_present is defined
+      - not cilium_release_was_present
 
-  - name: Wait for CoreDNS rollout
+  - name: Wait for CoreDNS rollout after a scheduling or CNI change
     ansible.builtin.command:
-      cmd: >-
-        kubectl
-        --kubeconfig {{ kubeconfig_path }}
-        -n kube-system
-        rollout status deployment coredns --timeout=5m
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - -n
+        - kube-system
+        - rollout
+        - status
+        - deployment
+        - coredns
+        - --timeout=5m
     register: coredns_rollout
     changed_when: false
+    timeout: 300
+    when: >-
+      coredns_scheduling_required | default(false) or
+      (cilium_release_was_present is defined and not cilium_release_was_present)
 
-  - name: Show CoreDNS rollout status
+  - name: Show CoreDNS rollout status after a scheduling or CNI change
     ansible.builtin.debug:
       msg: "{{ coredns_rollout.stdout_lines }}"
+    when: coredns_rollout is not skipped
