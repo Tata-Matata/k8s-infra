@@ -27,9 +27,7 @@ internet access.
 The same stack manages an `lb11` Load Balancer with public TCP port `443`
 forwarded to worker NodePort `30443`. TLS passes through the Load Balancer and
 is terminated by Traefik. Its private IP is `10.50.1.100`; worker offsets are
-restricted to `1`-`99` to reserve that address. Before the first Terraform
-apply, delete the manually managed Load Balancer in Hetzner Console; this
-configuration creates a new one and does not import the old resource.
+restricted to `1`-`99` to reserve that address. 
 
 ### SSH access for cluster admin 
 

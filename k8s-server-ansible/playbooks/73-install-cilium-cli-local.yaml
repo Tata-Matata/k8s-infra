@@ -18,6 +18,36 @@
       state: directory
       mode: '0755'
 
+  - name: Check whether Cilium CLI is already installed
+    ansible.builtin.stat:
+      path: "{{ cilium_cli_binary_path }}"
+    register: cilium_cli_binary
+
+  - name: Assume the Cilium CLI needs installation when it is missing
+    ansible.builtin.set_fact:
+      cilium_cli_install_required: "{{ not cilium_cli_binary.stat.exists }}"
+    changed_when: false
+
+  - name: Check the installed Cilium CLI version
+    ansible.builtin.command:
+      cmd: "{{ cilium_cli_binary_path }} version --client"
+    register: cilium_cli_current_version
+    changed_when: false
+    failed_when: false
+    when: cilium_cli_binary.stat.exists
+    environment:
+      PATH: "{{ cilium_cli_install_dir }}:{{ lookup('env', 'PATH') }}"
+
+  - name: Determine whether the Cilium CLI needs updating
+    ansible.builtin.set_fact:
+      cilium_cli_install_required: >-
+        {{
+          cilium_cli_current_version.rc != 0
+          or ('v' ~ cilium_cli_version) not in cilium_cli_current_version.stdout
+        }}
+    changed_when: false
+    when: cilium_cli_binary.stat.exists
+
   - name: Download Cilium CLI archive to localhost
     ansible.builtin.get_url:
       url: "{{ cilium_cli_download_url }}"
@@ -25,6 +55,7 @@
       mode: '0644'
       checksum: "{{ cilium_cli_checksum }}"
       force: true
+    when: cilium_cli_install_required
 
   - name: Extract Cilium CLI binary on localhost
     ansible.builtin.unarchive:
@@ -33,6 +64,7 @@
       include:
         - cilium
       remote_src: true
+    when: cilium_cli_install_required
 
   - name: Ensure Cilium CLI binary mode is executable
     ansible.builtin.file:

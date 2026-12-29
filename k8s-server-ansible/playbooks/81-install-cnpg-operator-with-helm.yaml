@@ -26,61 +26,18 @@
         fail_msg: "Required local file is missing: {{ item.stat.path }}"
       loop: "{{ local_prerequisites.results }}"
 
-    - name: Add the CloudNativePG Helm repository
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - add
-          - cnpg
-          - https://cloudnative-pg.github.io/charts
-      register: helm_repository_add
-      changed_when: "'has been added' in helm_repository_add.stdout"
-
-    - name: Update the CloudNativePG Helm repository index
-      ansible.builtin.command:
-        argv:
-          - "{{ helm_binary_path }}"
-          - repo
-          - update
-          - cnpg
-      changed_when: false
-
-    - name: Install CloudNativePG operator and CRDs
-      block:
-        - name: Render CloudNativePG Helm values
-          ansible.builtin.template:
-            src: templates/cnpg-values.yaml.j2
-            dest: "{{ cnpg_values_file }}"
-            mode: "0600"
-
-        - name: Install CloudNativePG
-          ansible.builtin.command:
-            argv:
-              - "{{ helm_binary_path }}"
-              - upgrade
-              - --install
-              - cnpg
-              - cnpg/cloudnative-pg
-              - --version
-              - "{{ cnpg_chart_version }}"
-              - --namespace
-              - cnpg-system
-              - --create-namespace
-              - --kubeconfig
-              - "{{ local_kubeconfig_path }}"
-              - --values
-              - "{{ cnpg_values_file }}"
-              - --wait
-              - --timeout
-              - 10m
-          register: cnpg_install
-          changed_when: true
-      always:
-        - name: Remove rendered CloudNativePG values file
-          ansible.builtin.file:
-            path: "{{ cnpg_values_file }}"
-            state: absent
+    - name: Reconcile CloudNativePG Helm release
+      ansible.builtin.include_tasks: tasks/reconcile-helm-release.yaml
+      vars:
+        helm_release_name: cnpg
+        helm_release_namespace: cnpg-system
+        helm_chart_name: cloudnative-pg
+        helm_chart_ref: cnpg/cloudnative-pg
+        helm_chart_version: "{{ cnpg_chart_version }}"
+        helm_repo_name: cnpg
+        helm_repo_url: https://cloudnative-pg.github.io/charts
+        helm_values_template: templates/cnpg-values.yaml.j2
+        helm_values_file: "{{ cnpg_values_file }}"
 
     # VALIDATE
     - name: Wait for the CloudNativePG operator deployment

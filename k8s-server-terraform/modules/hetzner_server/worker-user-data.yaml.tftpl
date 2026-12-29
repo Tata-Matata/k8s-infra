@@ -1,7 +1,7 @@
 #cloud-config
-# This worker-only cloud-init fragment writes the Hetzner private-network
-# netplan file and adds a persistent default route via the Hetzner-defined
-# private subnet gateway (pre-configured by Hetzner on the OS level of private VMs).
+# This worker-only cloud-init fragment writes guest-side Netplan configuration
+# for the Hetzner private NIC and adds a persistent default route via the
+# provider-managed private subnet gateway.
 # This way, not only the traffic sent to the private network goes through this gateway
 # but egress traffic to any destination does. So a request say to Google will reach
 # this gateway, then the hcloud_network_route that we explicitly declared for 0.0.0.0/0
@@ -16,8 +16,8 @@ write_files:
       network:
         version: 2
         ethernets:
-          # Extend Hetzner's cloud-init definition for the private NIC directly
-          # so networkd applies the default route to the active interface.
+          # Netplan can generate this configuration by interface name before the NIC is
+          # active; networkd applies it when enp7s0 is available.
           enp7s0:
             dhcp4: true
             routes:

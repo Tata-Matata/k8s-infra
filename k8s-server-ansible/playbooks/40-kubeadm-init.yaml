@@ -28,17 +28,29 @@
     ansible.builtin.debug:
       msg: "{{ private_ip }}"
 
+  - name: Check whether the first control plane is already initialized
+    ansible.builtin.stat:
+      path: "{{ kubeconfig_path }}"
+    register: admin_conf_stat
+
   - name: Stop kubelet service before kubeadm init
     ansible.builtin.systemd_service:
       name: kubelet
       enabled: true
       state: stopped
+    when: not admin_conf_stat.stat.exists
 
   - name: Init cluster with kubeadm
     ansible.builtin.command:
       cmd: kubeadm init --config /root/kubeadm-init.yaml
     args:
       creates: "{{ kubeconfig_path }}"
+
+  - name: Ensure kubelet service is running after kubeadm init
+    ansible.builtin.systemd_service:
+      name: kubelet
+      enabled: true
+      state: started
 
   - name: Ensure root kubeconfig directory exists
     ansible.builtin.file:

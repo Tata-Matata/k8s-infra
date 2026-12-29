@@ -7,10 +7,15 @@ all:
           private_ip: 10.50.1.101
     workers:
       hosts:
+        # Allowed node_environment values: production, staging, feature.
         worker-1:
           ansible_host: 10.50.1.1
           private_ip: 10.50.1.1
           node_environment: production
+        worker-2:
+          ansible_host: 10.50.1.2
+          private_ip: 10.50.1.2
+          node_environment: feature
     k8s_cluster:
       children:
         controlplanes:

@@ -47,6 +47,74 @@
       mode: '0600'
     delegate_to: localhost
 
+  - name: List Helm releases in the Cilium namespace
+    ansible.builtin.command:
+      argv:
+        - "{{ helm_binary_path }}"
+        - list
+        - --all
+        - --namespace
+        - "{{ cilium_namespace }}"
+        - --output
+        - json
+        - --kubeconfig
+        - "{{ cilium_kubeconfig_local_path }}"
+    register: cilium_helm_releases
+    changed_when: false
+    delegate_to: localhost
+
+  - name: Record the current Cilium release
+    ansible.builtin.set_fact:
+      cilium_existing_release: >-
+        {{
+          (cilium_helm_releases.stdout | from_json
+          | selectattr('name', 'equalto', cilium_release_name)
+          | list
+          | first)
+          | default({})
+        }}
+      cilium_release_was_present: >-
+        {{
+          (cilium_helm_releases.stdout | from_json
+          | selectattr('name', 'equalto', cilium_release_name)
+          | list
+          | length) > 0
+        }}
+    changed_when: false
+
+  - name: Read values from the existing Cilium release
+    ansible.builtin.command:
+      argv:
+        - "{{ helm_binary_path }}"
+        - get
+        - values
+        - "{{ cilium_release_name }}"
+        - --namespace
+        - "{{ cilium_namespace }}"
+        - --output
+        - yaml
+        - --kubeconfig
+        - "{{ cilium_kubeconfig_local_path }}"
+    register: cilium_existing_values
+    changed_when: false
+    delegate_to: localhost
+    when: cilium_release_was_present
+
+  - name: Determine whether Cilium needs an upgrade
+    ansible.builtin.set_fact:
+      cilium_upgrade_required: >-
+        {{
+          true if not cilium_release_was_present else
+          (
+            cilium_existing_release.status != 'deployed'
+            or cilium_existing_release.chart != ('cilium-' ~ cilium_version)
+            or
+            (cilium_existing_values.stdout | from_yaml) !=
+            (lookup('file', cilium_values_file) | from_yaml)
+          )
+        }}
+    changed_when: false
+
   - name: Install or upgrade Cilium from OCI chart
     ansible.builtin.command:
       cmd: >-
@@ -62,9 +130,14 @@
     register: cilium_install
     delegate_to: localhost
     changed_when: true
+    when: cilium_upgrade_required
     environment:
       PATH: "{{ helm_install_dir }}:{{ lookup('env', 'PATH') }}"
 
   - name: Show Cilium Helm result
     ansible.builtin.debug:
-      msg: "{{ cilium_install.stdout_lines | default([]) }}"
+      msg: >-
+        {{
+          cilium_install.stdout_lines
+          | default(['The installed Cilium chart and values already match; no upgrade was needed.'])
+        }}

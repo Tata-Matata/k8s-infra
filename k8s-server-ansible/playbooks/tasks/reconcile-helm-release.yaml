@@ -1,0 +1,136 @@
+- name: List Helm releases for {{ helm_release_name }}
+  ansible.builtin.command:
+    argv:
+      - "{{ helm_binary_path }}"
+      - list
+      - --all
+      - --namespace
+      - "{{ helm_release_namespace }}"
+      - --output
+      - json
+      - --kubeconfig
+      - "{{ local_kubeconfig_path }}"
+  register: helm_release_list
+  changed_when: false
+
+- name: Record the current {{ helm_release_name }} release
+  ansible.builtin.set_fact:
+    helm_existing_release: >-
+      {{
+        (helm_release_list.stdout | from_json
+        | selectattr('name', 'equalto', helm_release_name)
+        | list
+        | first)
+        | default({})
+      }}
+    helm_release_is_present: >-
+      {{
+        (helm_release_list.stdout | from_json
+        | selectattr('name', 'equalto', helm_release_name)
+        | list
+        | length) > 0
+      }}
+  changed_when: false
+
+- name: Read values from the existing {{ helm_release_name }} release
+  ansible.builtin.command:
+    argv:
+      - "{{ helm_binary_path }}"
+      - get
+      - values
+      - "{{ helm_release_name }}"
+      - --namespace
+      - "{{ helm_release_namespace }}"
+      - --output
+      - yaml
+      - --kubeconfig
+      - "{{ local_kubeconfig_path }}"
+  register: helm_existing_values
+  changed_when: false
+  when:
+    - helm_release_is_present
+    - helm_existing_release.status == 'deployed'
+
+- name: Determine whether {{ helm_release_name }} needs an upgrade
+  ansible.builtin.set_fact:
+    helm_release_upgrade_required: >-
+      {{
+        true if not helm_release_is_present else
+        (
+          helm_existing_release.status != 'deployed'
+          or helm_existing_release.chart != (helm_chart_name ~ '-' ~ helm_chart_version)
+          or
+          (helm_existing_values.stdout | from_yaml) !=
+          (lookup('template', playbook_dir ~ '/' ~ helm_values_template) | from_yaml)
+        )
+      }}
+  changed_when: false
+
+- name: Add or update the {{ helm_repo_name }} Helm repository
+  ansible.builtin.command:
+    argv:
+      - "{{ helm_binary_path }}"
+      - repo
+      - add
+      - "{{ helm_repo_name }}"
+      - "{{ helm_repo_url }}"
+      - --force-update
+  register: helm_repository_add
+  changed_when: "'has been added' in helm_repository_add.stdout"
+  when: helm_release_upgrade_required
+
+- name: Update the {{ helm_repo_name }} Helm repository index
+  ansible.builtin.command:
+    argv:
+      - "{{ helm_binary_path }}"
+      - repo
+      - update
+      - "{{ helm_repo_name }}"
+  changed_when: false
+  when: helm_release_upgrade_required
+
+- name: Install or upgrade {{ helm_release_name }}
+  block:
+    - name: Render {{ helm_release_name }} Helm values
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/{{ helm_values_template }}"
+        dest: "{{ helm_values_file }}"
+        mode: "0600"
+
+    - name: Run Helm upgrade for {{ helm_release_name }}
+      ansible.builtin.command:
+        argv:
+          - "{{ helm_binary_path }}"
+          - upgrade
+          - --install
+          - "{{ helm_release_name }}"
+          - "{{ helm_chart_ref }}"
+          - --version
+          - "{{ helm_chart_version }}"
+          - --namespace
+          - "{{ helm_release_namespace }}"
+          - --create-namespace
+          - --kubeconfig
+          - "{{ local_kubeconfig_path }}"
+          - --values
+          - "{{ helm_values_file }}"
+          - --wait
+          - --timeout
+          - 10m
+      register: helm_release_install
+      changed_when: true
+      environment:
+        PATH: "{{ helm_install_dir }}:{{ lookup('env', 'PATH') }}"
+  always:
+    - name: Remove rendered {{ helm_release_name }} Helm values file
+      ansible.builtin.file:
+        path: "{{ helm_values_file }}"
+        state: absent
+  when: helm_release_upgrade_required
+
+- name: Report {{ helm_release_name }} is already up to date
+  ansible.builtin.debug:
+    msg: >-
+      The installed {{ helm_release_name }} chart and values already match;
+      no upgrade was needed.
+  when: not helm_release_upgrade_required

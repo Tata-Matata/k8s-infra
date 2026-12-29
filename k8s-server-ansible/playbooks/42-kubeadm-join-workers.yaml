@@ -1,5 +1,5 @@
 # Generate a worker join command, join missing nodes, and reconcile each
-# worker's inventory-defined environment label and taint.
+# worker's inventory-defined environment label and taint after joining.
 - name: Prepare worker join command
   hosts: controlplanes[0]
   gather_facts: false
@@ -64,6 +64,14 @@
     args:
       creates: /etc/kubernetes/kubelet.conf
     when: not worker_kubelet_conf.stat.exists
+
+  - name: Wait for kubelet to become active after worker join
+    ansible.builtin.command: systemctl is-active kubelet
+    register: worker_kubelet_active
+    changed_when: false
+    retries: 10
+    delay: 6
+    until: worker_kubelet_active.rc == 0
 
 - name: Reconcile worker environment labels and taints
   hosts: controlplanes[0]

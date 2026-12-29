@@ -32,7 +32,15 @@ cilium_hubble_relay_enabled: true
 cilium_hubble_ui_enabled: true
 cilium_hubble_node_environment: production
 
+# Node scheduling
+# Shared by the control-plane taint and CoreDNS scheduling.
+controlplane_taint:
+  key: node-role.kubernetes.io/control-plane
+  value: ""
+  effect: NoSchedule
+
 # Shared cluster services
+coredns_environment: production
 hcloud_csi_chart_version: "2.25.0"
 # controller pods will tolerate production taint on worker node dedicated to production environment
 hcloud_csi_controller_environment: production

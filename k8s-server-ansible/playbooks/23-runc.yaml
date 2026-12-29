@@ -16,9 +16,10 @@
     ansible.builtin.command: runc --version
     failed_when: false
     register: runc_installed_version
+    changed_when: false
   - name: Check if the installed version is the desired one
     ansible.builtin.set_fact:
-      install_runc: "{{ runc_installed_version.rc != 0 or runc_installed_version not in runc_installed_version.stdout}}"
+      install_runc: "{{ runc_installed_version.rc != 0 or runc_version not in runc_installed_version.stdout }}"
     # this task will never fail
     failed_when: false 
     changed_when: false

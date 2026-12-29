@@ -1,0 +1,88 @@
+# kubeadm does not expose CoreDNS scheduling fields in its init configuration.
+# Reconcile the addon onto production Linux nodes.
+- name: Schedule CoreDNS on production nodes
+  hosts: controlplanes[0]
+  gather_facts: false
+  vars:
+    coredns_required_node_affinity:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: environment
+              operator: In
+              values:
+                - "{{ coredns_environment }}"
+            - key: kubernetes.io/os
+              operator: In
+              values:
+                - linux
+  tasks:
+  - name: Log playbook header
+    ansible.builtin.debug:
+      msg: "Playbook header: configure CoreDNS scheduling"
+
+  - name: Read CoreDNS deployment
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - -n
+        - kube-system
+        - get
+        - deployment
+        - coredns
+        - -o
+        - json
+    register: coredns_deployment_result
+    changed_when: false
+
+  - name: Read CoreDNS pod scheduling settings
+    ansible.builtin.set_fact:
+      coredns_pod_spec: "{{ (coredns_deployment_result.stdout | from_json).spec.template.spec }}"
+    changed_when: false
+
+  - name: Determine whether CoreDNS scheduling needs reconciliation
+    ansible.builtin.set_fact:
+      coredns_scheduling_required: >-
+        {{
+          coredns_pod_spec.get('nodeSelector', {}) != {}
+          or
+          coredns_pod_spec.get('affinity', {}).get('nodeAffinity', {}).get('requiredDuringSchedulingIgnoredDuringExecution', {})
+          != coredns_required_node_affinity
+          or
+          (
+            coredns_pod_spec.get('tolerations', [])
+            | selectattr('key', 'equalto', 'environment')
+            | selectattr('operator', 'equalto', 'Equal')
+            | selectattr('value', 'equalto', coredns_environment)
+            | selectattr('effect', 'equalto', 'NoSchedule')
+            | list
+            | length
+          ) == 0
+          or
+          (
+            coredns_pod_spec.get('tolerations', [])
+            | selectattr('key', 'equalto', controlplane_taint.key)
+            | list
+            | length
+          ) > 0
+        }}
+    changed_when: false
+
+  - name: Schedule CoreDNS on production Linux nodes
+    ansible.builtin.command:
+      argv:
+        - kubectl
+        - --kubeconfig
+        - "{{ kubeconfig_path }}"
+        - -n
+        - kube-system
+        - patch
+        - deployment
+        - coredns
+        - --type=strategic
+        - --patch
+        - >-
+          {"spec":{"template":{"spec":{"nodeSelector":null,"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"environment","operator":"In","values":["{{ coredns_environment }}"]},{"key":"kubernetes.io/os","operator":"In","values":["linux"]}]}]}}},"tolerations":[{"key":"{{ controlplane_taint.key }}","$patch":"delete"},{"key":"environment","operator":"Equal","value":"{{ coredns_environment }}","effect":"NoSchedule"}]}}}}
+    changed_when: true
+    when: coredns_scheduling_required
